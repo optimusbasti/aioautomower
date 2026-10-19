@@ -5,7 +5,13 @@ import zoneinfo
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from aiohttp import ClientError, WSServerHandshakeError
+from aiohttp import (
+    ClientConnectorDNSError,
+    ClientError,
+    ClientResponseError,
+    ConnectionTimeoutError,
+    WSServerHandshakeError,
+)
 from aiointercept import aiointercept
 
 from aioautomower.const import API_BASE_URL, AUTH_HEADER_FMT, WS_URL
@@ -23,6 +29,11 @@ from aioautomower.session import AutomowerEndpoint, AutomowerSession
 
 from . import load_fixture_json, setup_connection
 from .const import MOWER_ID, STAY_OUT_ZONE_ID_SPRING_FLOWERS
+
+
+def _token_response_error(status: int) -> ClientResponseError:
+    """Return a token request error with the given status."""
+    return ClientResponseError(MagicMock(), (), status=status)
 
 
 async def test_get_status_400(
@@ -222,16 +233,45 @@ async def test_request_errors_are_wrapped(
         await getattr(aio_client.auth, method)("endpoint")
 
 
-async def test_access_token_error_is_wrapped(aio_client: AutomowerSession) -> None:
+@pytest.mark.parametrize(
+    ("side_effect", "expected"),
+    [
+        (ClientError("token failed"), ApiError),
+        (ClientConnectorDNSError(MagicMock(), OSError("dns failed")), ApiError),
+        (ConnectionTimeoutError("timed out"), ApiError),
+        (_token_response_error(400), AuthError),
+        (_token_response_error(401), AuthError),
+        (_token_response_error(403), AuthError),
+        (_token_response_error(429), ApiError),
+        (_token_response_error(500), ApiError),
+        (_token_response_error(503), ApiError),
+    ],
+    ids=[
+        "client_error",
+        "dns_error",
+        "timeout",
+        "bad_request",
+        "unauthorized",
+        "forbidden",
+        "too_many_requests",
+        "internal_server_error",
+        "service_unavailable",
+    ],
+)
+async def test_access_token_error_is_wrapped(
+    aio_client: AutomowerSession,
+    side_effect: ClientError,
+    expected: type[Exception],
+) -> None:
     """Test access-token request errors."""
     with (
         patch.object(
             aio_client.auth,
             "async_get_access_token",
             new_callable=AsyncMock,
-            side_effect=ClientError("token failed"),
+            side_effect=side_effect,
         ),
-        pytest.raises(AuthError, match="token failed"),
+        pytest.raises(expected),
     ):
         await aio_client.auth._async_get_access_token()
 

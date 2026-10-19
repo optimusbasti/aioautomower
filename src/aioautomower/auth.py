@@ -115,8 +115,15 @@ class AbstractAuth(ABC):
         """Request a new access token."""
         try:
             return await self.async_get_access_token()
+        except ClientResponseError as err:
+            if (
+                HTTPStatus.BAD_REQUEST <= err.status < HTTPStatus.INTERNAL_SERVER_ERROR
+                and err.status != HTTPStatus.TOO_MANY_REQUESTS
+            ):
+                raise AuthError(err) from err
+            raise ApiError(err) from err
         except ClientError as err:
-            raise AuthError(err) from err
+            raise ApiError(err) from err
 
     async def headers(self) -> dict[str, str]:
         """Generate headers for ReST requests."""
